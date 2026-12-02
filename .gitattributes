@@ -1,0 +1,2 @@
+# Demo documents are served byte-for-byte; never normalize line endings.
+demo-files/** -text

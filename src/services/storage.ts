@@ -12,14 +12,32 @@ import { Upload } from '@aws-sdk/lib-storage';
 import { Readable } from 'node:stream';
 import { env } from '../config/env.js';
 import { AppError } from '../lib/errors.js';
+import { getLocalObjectBuffer, getLocalStreamWithLength, headLocalObject } from './localStorage.js';
 
-const s3 = new S3Client({
-  region: env.AWS_REGION,
-  credentials: {
-    accessKeyId: env.AWS_ACCESS_KEY_ID,
-    secretAccessKey: env.AWS_SECRET_ACCESS_KEY,
-  },
-});
+const isLocal = env.STORAGE_DRIVER === 'local';
+
+// env.ts guarantees the AWS fields are set whenever STORAGE_DRIVER=s3.
+const s3 = isLocal
+  ? null
+  : new S3Client({
+      region: env.AWS_REGION as string,
+      credentials: {
+        accessKeyId: env.AWS_ACCESS_KEY_ID as string,
+        secretAccessKey: env.AWS_SECRET_ACCESS_KEY as string,
+      },
+    });
+const BUCKET = env.S3_BUCKET_NAME as string;
+
+/**
+ * Returns the S3 client, or throws when STORAGE_DRIVER=local. Local storage is
+ * read-only: uploads, re-processing sidecars and deletes are unavailable.
+ */
+function s3Client(): S3Client {
+  if (!s3) {
+    throw new AppError('STORAGE_READ_ONLY', 'File storage is read-only in this deployment', 503);
+  }
+  return s3;
+}
 
 /**
  * Stream an object to S3 using multipart upload. The Upload class from @aws-sdk/lib-storage
@@ -35,8 +53,8 @@ export async function uploadStream(
   contentType: string,
 ): Promise<void> {
   const upload = new Upload({
-    client: s3,
-    params: { Bucket: env.S3_BUCKET_NAME, Key: key, Body: stream, ContentType: contentType },
+    client: s3Client(),
+    params: { Bucket: BUCKET, Key: key, Body: stream, ContentType: contentType },
   });
   await upload.done();
 }
@@ -57,10 +75,11 @@ export async function getStream(key: string): Promise<Readable> {
 export async function getStreamWithLength(
   key: string,
 ): Promise<{ stream: Readable; contentLength: number | null }> {
+  if (isLocal) return getLocalStreamWithLength(env.LOCAL_STORAGE_DIR, key);
   try {
-    const response = await s3.send(
+    const response = await s3Client().send(
       new GetObjectCommand({
-        Bucket: env.S3_BUCKET_NAME,
+        Bucket: BUCKET,
         Key: key,
       }),
     );
@@ -90,9 +109,9 @@ export async function getStreamWithLength(
  * Delete an S3 object. Idempotent — S3 delete of a non-existent key is a no-op.
  */
 export async function deleteObject(key: string): Promise<void> {
-  await s3.send(
+  await s3Client().send(
     new DeleteObjectCommand({
-      Bucket: env.S3_BUCKET_NAME,
+      Bucket: BUCKET,
       Key: key,
     }),
   );
@@ -112,9 +131,9 @@ export async function deleteObject(key: string): Promise<void> {
 export async function deleteObjectsByPrefix(prefix: string): Promise<void> {
   let continuationToken: string | undefined = undefined;
   do {
-    const listed: ListObjectsV2CommandOutput = await s3.send(
+    const listed: ListObjectsV2CommandOutput = await s3Client().send(
       new ListObjectsV2Command({
-        Bucket: env.S3_BUCKET_NAME,
+        Bucket: BUCKET,
         Prefix: prefix,
         ContinuationToken: continuationToken,
       }),
@@ -126,9 +145,9 @@ export async function deleteObjectsByPrefix(prefix: string): Promise<void> {
       .map((Key) => ({ Key }));
 
     if (objects.length > 0) {
-      const deleted = await s3.send(
+      const deleted = await s3Client().send(
         new DeleteObjectsCommand({
-          Bucket: env.S3_BUCKET_NAME,
+          Bucket: BUCKET,
           Delete: { Objects: objects, Quiet: true },
         }),
       );
@@ -150,8 +169,9 @@ export async function deleteObjectsByPrefix(prefix: string): Promise<void> {
  * Returns the ContentLength of an S3 object in bytes, or null if the key does not exist.
  */
 export async function headObject(key: string): Promise<number | null> {
+  if (isLocal) return headLocalObject(env.LOCAL_STORAGE_DIR, key);
   try {
-    const response = await s3.send(new HeadObjectCommand({ Bucket: env.S3_BUCKET_NAME, Key: key }));
+    const response = await s3Client().send(new HeadObjectCommand({ Bucket: BUCKET, Key: key }));
     return response.ContentLength ?? null;
   } catch (err) {
     const name = (err as { name?: string }).name ?? '';
@@ -168,9 +188,9 @@ export async function putObject(
   body: Buffer | string,
   contentType: string,
 ): Promise<void> {
-  await s3.send(
+  await s3Client().send(
     new PutObjectCommand({
-      Bucket: env.S3_BUCKET_NAME,
+      Bucket: BUCKET,
       Key: key,
       Body: body,
       ContentType: contentType,
@@ -183,8 +203,9 @@ export async function putObject(
  * Returns null if the key does not exist (NoSuchKey / NotFound).
  */
 export async function getObjectBuffer(key: string): Promise<Buffer | null> {
+  if (isLocal) return getLocalObjectBuffer(env.LOCAL_STORAGE_DIR, key);
   try {
-    const response = await s3.send(new GetObjectCommand({ Bucket: env.S3_BUCKET_NAME, Key: key }));
+    const response = await s3Client().send(new GetObjectCommand({ Bucket: BUCKET, Key: key }));
     if (!response.Body) return null;
     const stream = response.Body as unknown as import('node:stream').Readable;
     const chunks: Buffer[] = [];
