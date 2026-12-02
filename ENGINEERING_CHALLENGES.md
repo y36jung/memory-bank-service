@@ -14,15 +14,16 @@ Memory Bank is a personal knowledge base with low traffic and a public demo. Man
 4. [Demo logins failed across websites](#4-demo-logins-failed-across-websites)
 5. [The hosting bill was too high](#5-the-hosting-bill-was-too-high)
 6. ["Who are you?" and off-topic questions](#6-who-are-you-and-off-topic-questions)
+7. [Document preview broke when AWS expired](#7-document-preview-broke-when-aws-expired)
 
 **Current challenges**
 
-7. [Slow evals because of the Cohere rate limit](#7-slow-evals-because-of-the-cohere-rate-limit)
-8. [Short, vague questions find nothing](#8-short-vague-questions-find-nothing)
+8. [Slow evals because of the Cohere rate limit](#8-slow-evals-because-of-the-cohere-rate-limit)
+9. [Short, vague questions find nothing](#9-short-vague-questions-find-nothing)
 
 **If the app scales**
 
-9. [Put API requests behind a Backend for Frontend (BFF)](#9-put-api-requests-behind-a-backend-for-frontend-bff)
+10. [Put API requests behind a Backend for Frontend (BFF)](#10-put-api-requests-behind-a-backend-for-frontend-bff)
 
 ---
 
@@ -122,7 +123,7 @@ The frontend (on Vercel) and the backend are on different **origins**. Because o
 
 ### Another option: a BFF
 
-A **Backend for Frontend (BFF)** would avoid this problem entirely. The browser would talk only to its own origin, so no cookies would be cross-site, and `SameSite=None` and the Origin check would not be needed. I chose the fixes above because a BFF adds a network hop and another service to run, which is too much for a low-risk demo. I plan to add one if the app scales. See [Challenge 9](#9-put-api-requests-behind-a-backend-for-frontend-bff).
+A **Backend for Frontend (BFF)** would avoid this problem entirely. The browser would talk only to its own origin, so no cookies would be cross-site, and `SameSite=None` and the Origin check would not be needed. I chose the fixes above because a BFF adds a network hop and another service to run, which is too much for a low-risk demo. I plan to add one if the app scales. See [Challenge 10](#10-put-api-requests-behind-a-backend-for-frontend-bff).
 
 ---
 
@@ -177,11 +178,42 @@ I fixed it so the fixed app description is used only for the **first message in 
 
 ---
 
+## 7. Document preview broke when AWS expired
+
+**Date:** 1 December 2026
+**Category:** Hosting services and cost
+
+### Problem
+
+My AWS account expired, so its **access keys** stopped working. Document preview broke because the preview route streams the original file from **S3**. S3 rejected every request with `InvalidAccessKeyId`. The route only turns a missing file into a 404, so this error reached users as a generic **500**. Chat and search still worked because they read chunk text from **Postgres**, not the original files.
+
+### What I did
+
+- I added a **storage driver** setting (`STORAGE_DRIVER`). It defaults to `s3`. With `local`, the app reads files from a folder on disk (`demo-files/`) instead of a bucket.
+- I committed the 12 demo documents to the repo. Each one sits at its existing **storage key**, so the database needed no **migration**. **Render** builds from the repo, so every deploy ships the files along with the code.
+- I made the local driver **read-only**. Uploads and re-processing fail with a clear `STORAGE_READ_ONLY` error (503) instead of calling AWS.
+- I blocked **path traversal**. Storage keys contain the uploaded file name as-is, so a key with `..` must not read files outside `demo-files/`.
+- I made the AWS settings required only in `s3` mode, so the app starts without them.
+- I added a script (`scripts/sync-demo-files.ts`) that matches each file to its database row by name and copies it into place.
+
+### Tradeoffs
+
+- **The demo can no longer accept new uploads.** This is acceptable because demo users already cannot upload, and I am not adding documents for now. The 12 documents are a fixed set.
+- **The original files now live in git history for good.** This is acceptable because they are about 105 KB of plain text that I wrote for the demo. Large or private files would need a different home.
+- **Local development needs its own copy of the files.** My local database has a different demo user ID, so its storage keys don't match `demo-files/`. This is acceptable because the same script can fill an ignored local folder from the local database.
+- **S3 and local mode now behave differently.** This is acceptable because the change sits behind one setting, and S3 mode works exactly as before.
+
+### Another option: an S3-compatible provider
+
+**Cloudflare R2** or **Backblaze B2** work with the same AWS SDK and only need a different **endpoint**. R2's free tier doesn't expire after 12 months, as AWS's did. That option would keep uploads working. I chose local files because the demo only needs preview. It needs no new account, costs nothing, and can't expire. If I start uploading documents again, I plan to move to R2.
+
+---
+
 # 🚧 Current Challenges
 
 These are problems I am working on now. Each one has a temporary workaround or none yet.
 
-## 7. Slow evals because of the Cohere rate limit
+## 8. Slow evals because of the Cohere rate limit
 
 **Date:** 27 September 2026 (workaround added)
 **Category:** Testing and evaluation (RAG evals)
@@ -211,7 +243,7 @@ promptfoo runs 4 test cases at once by default, so it hit the limit almost right
 
 ---
 
-## 8. Short, vague questions find nothing
+## 9. Short, vague questions find nothing
 
 **Date:** Ongoing (the "no relevant documents" reply for these questions comes from the irrelevance check added on 27 September 2026)
 **Category:** RAG pipeline (retrieval)
@@ -243,7 +275,7 @@ Short questions with no exact word match still fail. For example, "X00 status co
 
 These changes are not needed today, but I would make them if the app grows.
 
-## 9. Put API requests behind a Backend for Frontend (BFF)
+## 10. Put API requests behind a Backend for Frontend (BFF)
 
 **Category:** Authentication and security
 **Priority:** Low
